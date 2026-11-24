@@ -4,6 +4,7 @@ import { ensureDatabase, getPool, queryRows } from "@/lib/db";
 import { cardTripCode, type CardTrip } from "@/lib/card-trips";
 import { ensureCardTripToken } from "@/lib/card-trip-token";
 import { cardsPerProductionBatch, productionBatchRangeStart } from "@/lib/card-batches";
+import { getRequiredCheckpointCount } from "@/lib/checkpoint-settings";
 
 export const dynamic = "force-dynamic";
 type BatchRow = { id: number; vehicle_class: string; destination: string; allocated_quantity: number };
@@ -107,6 +108,7 @@ export async function GET(request: Request) {
     if (!Number.isSafeInteger(categoryId) || categoryId < 1) return NextResponse.json({ error: "Choose a valid batch category." }, { status: 400 });
     try {
       await ensureDatabase();
+      const checkpointCount = await getRequiredCheckpointCount();
       const categories = await queryRows<{ id: number; production_batch_id: number; legacy_batch_id: number | null; vehicle_class: string; destination: string; allocated_quantity: number }>(
         "SELECT id, production_batch_id, legacy_batch_id, vehicle_class, destination, allocated_quantity FROM transport_production_categories WHERE id = ? LIMIT 1", [categoryId]);
       const category = categories[0];
@@ -123,7 +125,7 @@ export async function GET(request: Request) {
       const trips = await loadProductionTrips(categoryId);
       const legacyTrips = category.legacy_batch_id ? await loadTrips(Number(category.legacy_batch_id)) : [];
       return NextResponse.json({ batch: { ...category, id: Number(category.id), production_batch_id: Number(category.production_batch_id), legacy_batch_id: category.legacy_batch_id == null ? null : Number(category.legacy_batch_id), allocated_quantity: Number(category.allocated_quantity), range_start: rangeStart },
-        trips: [...trips, ...legacyTrips].sort((a, b) => a.serial - b.serial), nextSerial: available,
+        trips: [...trips, ...legacyTrips].sort((a, b) => a.serial - b.serial), nextSerial: available, checkpointCount,
         nextCode: null }, { headers: { "Cache-Control": "private, no-store" } });
     } catch (error) {
       console.error("Failed to load production category trips:", error);
@@ -134,6 +136,7 @@ export async function GET(request: Request) {
   if (!Number.isSafeInteger(batchId) || batchId < 1) return NextResponse.json({ error: "Choose a valid card batch." }, { status: 400 });
   try {
     await ensureDatabase();
+    const checkpointCount = await getRequiredCheckpointCount();
     const batches = await queryRows<BatchRow>("SELECT id, vehicle_class, destination, allocated_quantity FROM transport_card_batches WHERE id = ? LIMIT 1", [batchId]);
     if (!batches[0]) return NextResponse.json({ error: "Card batch not found." }, { status: 404 });
     const serialRows = await queryRows<{ serial: number }>(
@@ -150,7 +153,7 @@ export async function GET(request: Request) {
       if (availableSerial) nextToken = await ensureCardTripToken(connection, batchId, availableSerial);
     } finally { connection.release(); }
     const trips = await loadTrips(batchId);
-    return NextResponse.json({ batch: batches[0], trips, nextSerial: availableSerial, nextCode: nextToken ? cardTripCode(batchId, nextToken) : null }, { headers: { "Cache-Control": "private, no-store" } });
+    return NextResponse.json({ batch: batches[0], trips, nextSerial: availableSerial, nextCode: nextToken ? cardTripCode(batchId, nextToken) : null, checkpointCount }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     console.error("Failed to load card trip workspace:", error);
     return NextResponse.json({ error: tripLoadError(error) }, { status: 503 });
@@ -160,15 +163,18 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const auth = await requireAdmin();
   if ("response" in auth) return auth.response;
-  let body: { batchId?: unknown; categoryId?: unknown; productionBatchId?: unknown; serial?: unknown; origin?: unknown; items?: unknown };
+  let body: { batchId?: unknown; categoryId?: unknown; productionBatchId?: unknown; serial?: unknown; quantity?: unknown; origin?: unknown; items?: unknown };
   try { body = await request.json(); }
   catch { return NextResponse.json({ error: "Enter valid trip details." }, { status: 400 }); }
+  const requestedCount = body.quantity === undefined ? 1 : Number(body.quantity);
+  if (!Number.isSafeInteger(requestedCount) || requestedCount < 1 || requestedCount > 1000) return NextResponse.json({ error: "Choose between 1 and 1,000 cards per bulk preparation." }, { status: 400 });
+  if (!validText(body.origin, 120)) return NextResponse.json({ error: "Enter a departure location." }, { status: 400 });
+  if (!Array.isArray(body.items) || body.items.length < 1 || body.items.length > 20) return NextResponse.json({ error: "Add between 1 and 20 goods items to the trip." }, { status: 400 });
+  const items = body.items.map((raw) => { const item = raw && typeof raw === "object" ? raw as Record<string, unknown> : {}; return { description: typeof item.description === "string" ? item.description.trim() : "" }; });
+  if (items.some((item) => !validText(item.description, 160))) return NextResponse.json({ error: "Each goods item needs a description." }, { status: 400 });
   if (body.categoryId !== undefined) {
-    const categoryId = Number(body.categoryId); const productionBatchId = Number(body.productionBatchId); const serial = Number(body.serial);
-    if (!Number.isSafeInteger(categoryId) || categoryId < 1 || !Number.isSafeInteger(productionBatchId) || productionBatchId < 1 || !Number.isSafeInteger(serial) || serial < 1 || !validText(body.origin, 120)) return NextResponse.json({ error: "Choose a card and enter a departure location." }, { status: 400 });
-    if (!Array.isArray(body.items) || body.items.length < 1 || body.items.length > 20) return NextResponse.json({ error: "Add between 1 and 20 goods items to the trip." }, { status: 400 });
-    const items = body.items.map((raw) => { const item = raw && typeof raw === "object" ? raw as Record<string, unknown> : {}; return { description: typeof item.description === "string" ? item.description.trim() : "" }; });
-    if (items.some((item) => !validText(item.description, 160))) return NextResponse.json({ error: "Each goods item needs a description." }, { status: 400 });
+    const categoryId = Number(body.categoryId); const productionBatchId = Number(body.productionBatchId);
+    if (!Number.isSafeInteger(categoryId) || categoryId < 1 || !Number.isSafeInteger(productionBatchId) || productionBatchId < 1) return NextResponse.json({ error: "Choose a valid batch category." }, { status: 400 });
     try {
       await ensureDatabase(); const connection = await getPool().getConnection();
       try {
@@ -176,27 +182,37 @@ export async function POST(request: Request) {
         const categories = await connection.query("SELECT id, production_batch_id, legacy_batch_id, destination, allocated_quantity FROM transport_production_categories WHERE id = ? FOR UPDATE", [categoryId]) as Array<{ id: number; production_batch_id: number; legacy_batch_id: number | null; destination: string; allocated_quantity: number }>;
         const category = categories[0];
         if (!category || Number(category.production_batch_id) !== productionBatchId) { await connection.rollback(); return NextResponse.json({ error: "The selected batch category could not be found." }, { status: 404 }); }
-        if (serial > Number(category.allocated_quantity)) { await connection.rollback(); return NextResponse.json({ error: "This card number is outside the category allocation." }, { status: 400 }); }
-        const existing = await connection.query("SELECT id FROM transport_production_trip_assignments WHERE category_id = ? AND serial = ? LIMIT 1 FOR UPDATE", [categoryId, serial]) as Array<{ id: number }>;
-        const oldLegacy = category.legacy_batch_id ? await connection.query("SELECT serial FROM transport_card_trips WHERE batch_id = ? AND serial = ? LIMIT 1 FOR UPDATE", [category.legacy_batch_id, serial]) as Array<{ serial: number }> : [];
-        const oldAssigned = !oldLegacy.length && category.legacy_batch_id ? await connection.query("SELECT serial FROM transport_card_trip_assignments WHERE batch_id = ? AND serial = ? LIMIT 1 FOR UPDATE", [category.legacy_batch_id, serial]) as Array<{ serial: number }> : [];
-        const oldExisting = oldLegacy.length ? oldLegacy : oldAssigned;
-        if (existing.length || oldExisting.length) { await connection.rollback(); return NextResponse.json({ error: "That card has already been assigned and cannot be reused." }, { status: 409 }); }
+        const productionUsed = await connection.query("SELECT serial FROM transport_production_trip_assignments WHERE category_id = ? FOR UPDATE", [categoryId]) as Array<{ serial: number }>;
+        const legacyTrips = category.legacy_batch_id ? await connection.query("SELECT serial FROM transport_card_trips WHERE batch_id = ? FOR UPDATE", [category.legacy_batch_id]) as Array<{ serial: number }> : [];
+        const legacyAssignments = category.legacy_batch_id ? await connection.query("SELECT serial FROM transport_card_trip_assignments WHERE batch_id = ? FOR UPDATE", [category.legacy_batch_id]) as Array<{ serial: number }> : [];
+        const occupied = new Set([...productionUsed, ...legacyTrips, ...legacyAssignments].map((row) => Number(row.serial)));
+        const serials: number[] = [];
+        for (let serial = 1; serial <= Number(category.allocated_quantity) && serials.length < requestedCount; serial += 1) if (!occupied.has(serial)) serials.push(serial);
+        if (serials.length < requestedCount) { await connection.rollback(); return NextResponse.json({ error: `Only ${serials.length} unassigned card${serials.length === 1 ? " is" : "s are"} available in this category.` }, { status: 409 }); }
         const { generateCardTripToken } = await import("@/lib/card-trip-token");
-        let token = generateCardTripToken();
-        for (let retry = 0; retry < 8; retry += 1) {
-          const duplicate = await connection.query("SELECT id FROM transport_production_trip_assignments WHERE production_batch_id = ? AND public_token = ? LIMIT 1", [productionBatchId, token]) as Array<{ id: number }>;
-          if (!duplicate.length) break;
-          token = generateCardTripToken();
+        const goodsValues: Array<string | number> = [];
+        const generatedTokens = new Set<string>();
+        for (const serial of serials) {
+          let token = generateCardTripToken();
+          for (let retry = 0; retry < 8; retry += 1) {
+            const duplicate = generatedTokens.has(token) ? [{ id: 1 }] : await connection.query("SELECT id FROM transport_production_trip_assignments WHERE production_batch_id = ? AND public_token = ? LIMIT 1", [productionBatchId, token]) as Array<{ id: number }>;
+            if (!duplicate.length) break;
+            token = generateCardTripToken();
+          }
+          generatedTokens.add(token);
+          const result = await connection.query(
+            "INSERT INTO transport_production_trip_assignments (production_batch_id, category_id, serial, public_token, origin, destination, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [productionBatchId, categoryId, serial, token, (body.origin as string).trim(), category.destination, auth.session.userId],
+          ) as { insertId: number | bigint };
+          const tripId = Number(result.insertId);
+          for (const item of items) goodsValues.push(tripId, item.description);
         }
-        const result = await connection.query(
-          "INSERT INTO transport_production_trip_assignments (production_batch_id, category_id, serial, public_token, origin, destination, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)",
-          [productionBatchId, categoryId, serial, token, (body.origin as string).trim(), category.destination, auth.session.userId],
-        ) as { insertId: number | bigint };
-        const tripId = Number(result.insertId);
-        for (const item of items) await connection.query("INSERT INTO transport_production_trip_goods (trip_id, goods_description) VALUES (?, ?)", [tripId, item.description]);
+        if (goodsValues.length) {
+          const rowSlots = Array.from({ length: goodsValues.length / 2 }, () => "(?, ?)").join(", ");
+          await connection.query(`INSERT INTO transport_production_trip_goods (trip_id, goods_description) VALUES ${rowSlots}`, goodsValues);
+        }
         await connection.commit();
-        return NextResponse.json({ id: -tripId, code: cardTripCode(productionBatchRangeStart(productionBatchId), token) }, { status: 201, headers: { "Cache-Control": "private, no-store" } });
+        return NextResponse.json({ count: serials.length }, { status: 201, headers: { "Cache-Control": "private, no-store" } });
       } catch (error) { await connection.rollback(); throw error; } finally { connection.release(); }
     } catch (error) {
       console.error("Failed to create production trip:", error);
@@ -204,13 +220,7 @@ export async function POST(request: Request) {
     }
   }
   const batchId = Number(body.batchId);
-  const serial = Number(body.serial);
-  if (!Number.isSafeInteger(batchId) || batchId < 1 || !Number.isSafeInteger(serial) || serial < 1 || !validText(body.origin, 120)) {
-    return NextResponse.json({ error: "Choose a card and enter a departure location." }, { status: 400 });
-  }
-  if (!Array.isArray(body.items) || body.items.length < 1 || body.items.length > 20) return NextResponse.json({ error: "Add between 1 and 20 goods items to the trip." }, { status: 400 });
-  const items = body.items.map((raw) => { const item = raw && typeof raw === "object" ? raw as Record<string, unknown> : {}; return { description: typeof item.description === "string" ? item.description.trim() : "" }; });
-  if (items.some((item) => !validText(item.description, 160))) return NextResponse.json({ error: "Each goods item needs a description." }, { status: 400 });
+  if (!Number.isSafeInteger(batchId) || batchId < 1) return NextResponse.json({ error: "Choose a valid card batch." }, { status: 400 });
   try {
     await ensureDatabase();
     const connection = await getPool().getConnection();
@@ -218,20 +228,29 @@ export async function POST(request: Request) {
       await connection.beginTransaction();
       const batches = await connection.query("SELECT id, destination, allocated_quantity FROM transport_card_batches WHERE id = ? FOR UPDATE", [batchId]) as BatchRow[];
       if (!batches[0]) { await connection.rollback(); return NextResponse.json({ error: "Card batch not found." }, { status: 404 }); }
-      if (serial > Number(batches[0].allocated_quantity)) { await connection.rollback(); return NextResponse.json({ error: "This card number is outside the batch allocation." }, { status: 400 }); }
-      const existingLegacy = await connection.query("SELECT serial FROM transport_card_trips WHERE batch_id = ? AND serial = ? LIMIT 1 FOR UPDATE", [batchId, serial]) as Array<{ serial: number }>;
-      const existingNew = await connection.query("SELECT serial FROM transport_card_trip_assignments WHERE batch_id = ? AND serial = ? LIMIT 1 FOR UPDATE", [batchId, serial]) as Array<{ serial: number }>;
-      if (existingLegacy.length || existingNew.length) { await connection.rollback(); return NextResponse.json({ error: "That card has already been assigned to a trip and cannot be reused." }, { status: 409 }); }
-      const token = await ensureCardTripToken(connection, batchId, serial);
-      const result = await connection.query(
-        `INSERT INTO transport_card_trip_assignments (batch_id, serial, origin, destination, created_by)
-         VALUES (?, ?, ?, ?, ?)`,
-        [batchId, serial, (body.origin as string).trim(), batches[0].destination, auth.session.userId],
-      ) as { insertId: number | bigint };
-      const tripId = Number(result.insertId);
-      for (const item of items) await connection.query("INSERT INTO transport_card_assignment_goods (trip_id, goods_description) VALUES (?, ?)", [tripId, item.description]);
+      const existingLegacy = await connection.query("SELECT serial FROM transport_card_trips WHERE batch_id = ? FOR UPDATE", [batchId]) as Array<{ serial: number }>;
+      const existingNew = await connection.query("SELECT serial FROM transport_card_trip_assignments WHERE batch_id = ? FOR UPDATE", [batchId]) as Array<{ serial: number }>;
+      const occupied = new Set([...existingLegacy, ...existingNew].map((row) => Number(row.serial)));
+      const serials: number[] = [];
+      for (let serial = 1; serial <= Number(batches[0].allocated_quantity) && serials.length < requestedCount; serial += 1) if (!occupied.has(serial)) serials.push(serial);
+      if (serials.length < requestedCount) { await connection.rollback(); return NextResponse.json({ error: `Only ${serials.length} unassigned card${serials.length === 1 ? " is" : "s are"} available in this batch.` }, { status: 409 }); }
+      const goodsValues: Array<string | number> = [];
+      for (const serial of serials) {
+        const token = await ensureCardTripToken(connection, batchId, serial);
+        const result = await connection.query(
+          `INSERT INTO transport_card_trip_assignments (batch_id, serial, origin, destination, created_by)
+           VALUES (?, ?, ?, ?, ?)`,
+          [batchId, serial, (body.origin as string).trim(), batches[0].destination, auth.session.userId],
+        ) as { insertId: number | bigint };
+        const tripId = Number(result.insertId);
+        for (const item of items) goodsValues.push(tripId, item.description);
+      }
+      if (goodsValues.length) {
+        const rowSlots = Array.from({ length: goodsValues.length / 2 }, () => "(?, ?)").join(", ");
+        await connection.query(`INSERT INTO transport_card_assignment_goods (trip_id, goods_description) VALUES ${rowSlots}`, goodsValues);
+      }
       await connection.commit();
-      return NextResponse.json({ id: -tripId, code: cardTripCode(batchId, token) }, { status: 201, headers: { "Cache-Control": "private, no-store" } });
+      return NextResponse.json({ count: serials.length }, { status: 201, headers: { "Cache-Control": "private, no-store" } });
     } catch (error) {
       await connection.rollback();
       if (error && typeof error === "object" && "code" in error && error.code === "ER_DUP_ENTRY") return NextResponse.json({ error: "That card has already been assigned to a trip and cannot be reused." }, { status: 409 });
@@ -251,10 +270,15 @@ export async function PATCH(request: Request) {
   catch { return NextResponse.json({ error: "Enter a valid card review action." }, { status: 400 }); }
   if (body.action !== "release_hold" || !Number.isSafeInteger(Number(body.tripId))) return NextResponse.json({ error: "Choose a valid held trip." }, { status: 400 });
   try {
+    await ensureDatabase();
+    const checkpointCount = await getRequiredCheckpointCount();
     const id = Number(body.tripId);
     const table = body.source === "production" ? "transport_production_trip_assignments" : body.source === "assignment" || id < 0 ? "transport_card_trip_assignments" : "transport_card_trips";
     const dbId = Math.abs(id);
-    await queryRows(`UPDATE ${table} SET status = IF(current_step = 1, 'ready', 'in_transit') WHERE id = ? AND status = 'on_hold'`, [dbId]);
+    await queryRows(`UPDATE ${table}
+      SET status = CASE WHEN current_step > ? THEN 'completed' ELSE IF(current_step = 1, 'ready', 'in_transit') END,
+          completed_at = CASE WHEN current_step > ? THEN COALESCE(completed_at, UTC_TIMESTAMP()) ELSE completed_at END
+      WHERE id = ? AND status = 'on_hold'`, [checkpointCount, checkpointCount, dbId]);
     const trip = await queryRows<{ id: number }>(`SELECT id FROM ${table} WHERE id = ? AND status <> 'on_hold' LIMIT 1`, [dbId]);
     if (!trip[0]) return NextResponse.json({ error: "This trip is not on hold or could not be found." }, { status: 404 });
     return NextResponse.json({ success: true });

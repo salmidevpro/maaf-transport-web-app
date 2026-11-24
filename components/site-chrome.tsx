@@ -4,6 +4,7 @@ import { MobileNavigation } from "@/components/mobile-navigation";
 
 const items = [
   { key: "security", label: "How it works", href: "/security" },
+  { key: "app", label: "App", href: "/app" },
   { key: "agent-signup", label: "Become an agent", href: "/agent/signup" },
 ];
 

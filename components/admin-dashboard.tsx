@@ -260,12 +260,12 @@ function ProfileAvatar({className,fallback,version,preview}:{className:string;fa
 }
 
 type RecentCardCheck={id:number;code:string;step:number;outcome:"verified"|"flagged";notes:string;checked_at:string|Date;agent_name:string;origin:string;destination:string;vehicle_class:string};
-type VerifiedTripCard={id:number;batch_id:number;serial:number;code:string;vehicle_class:string;origin:string;destination:string;status:"ready"|"in_transit"|"on_hold"|"completed";current_step:number;items:{description:string;quantity?:number|string;unit?:string}[];verifications:{step:number;agent_name:string;outcome:"verified"|"flagged";notes:string;checked_at:string|Date}[]};
+type VerifiedTripCard={id:number;batch_id:number;serial:number;code:string;vehicle_class:string;origin:string;destination:string;status:"ready"|"in_transit"|"on_hold"|"completed";current_step:number;checkpointCount:number;items:{description:string;quantity?:number|string;unit?:string}[];verifications:{step:number;agent_name:string;outcome:"verified"|"flagged";notes:string;checked_at:string|Date}[]};
 function formatCardCheckTime(value:string|Date){const raw=value instanceof Date?value.toISOString():value;const parsed=new Date(raw.includes("T")?raw:`${raw.replace(" ","T")}Z`);return Number.isNaN(parsed.getTime())?String(value):formatLastVerified(parsed.toISOString());}
 function VerifyTripCardResult({trip}:{trip:VerifiedTripCard}) {
-  const verifiedCount=trip.verifications.filter(event=>event.outcome==="verified").length;
+  const verifiedCount=Math.min(trip.checkpointCount,trip.verifications.filter(event=>event.outcome==="verified").length);
   const statusLabel=trip.status==="in_transit"?"In transit":trip.status==="on_hold"?"On hold":trip.status==="completed"?"Completed":"Ready for trip";
-  return <div className={`verify-trip-result ${trip.status}`}><div className="verify-trip-result-heading"><CheckCircle2 size={19}/><span><b>MAAF card verified</b><small>{trip.code} · {statusLabel}</small></span></div><div className="verify-trip-result-grid"><div><small>Vehicle class</small><b>{trip.vehicle_class}</b></div><div><small>Travelling from</small><b>{trip.origin}</b></div><div><small>Destination</small><b>{trip.destination}</b></div><div className="verify-trip-goods"><small>Goods on this trip</small>{trip.items.length?trip.items.map((item,index)=><b key={`${item.description}-${index}`}>{item.description}{item.quantity?` · ${item.quantity}${item.unit?` ${item.unit}`:""}`:""}</b>):<span>No goods were listed.</span>}</div><div><small>Checkpoint progress</small><b>{verifiedCount} of 3 completed</b><span>{trip.status==="completed"?"This card is closed and cannot be reused.":trip.status==="on_hold"?"This card is on hold for admin review.":`Next checkpoint: ${trip.current_step}`}</span></div></div>{trip.verifications.length>0&&<div className="verify-trip-events"><b>Recorded checkpoints</b>{trip.verifications.map((event,index)=><span key={`${event.step}-${index}`}>Checkpoint {event.step}: {event.outcome} · {event.agent_name}</span>)}</div>}</div>;
+  return <div className={`verify-trip-result ${trip.status}`}><div className="verify-trip-result-heading"><CheckCircle2 size={19}/><span><b>MAAF card verified</b><small>{trip.code} · {statusLabel}</small></span></div><div className="verify-trip-result-grid"><div><small>Vehicle class</small><b>{trip.vehicle_class}</b></div><div><small>Travelling from</small><b>{trip.origin}</b></div><div><small>Destination</small><b>{trip.destination}</b></div><div className="verify-trip-goods"><small>Goods on this trip</small>{trip.items.length?trip.items.map((item,index)=><b key={`${item.description}-${index}`}>{item.description}{item.quantity?` · ${item.quantity}${item.unit?` ${item.unit}`:""}`:""}</b>):<span>No goods were listed.</span>}</div><div><small>Checkpoint progress</small><b>{verifiedCount} of {trip.checkpointCount} completed</b><span>{trip.status==="completed"?"This card is closed and cannot be reused.":trip.status==="on_hold"?"This card is on hold for admin review.":`Next checkpoint: ${trip.current_step}`}</span></div></div>{trip.verifications.length>0&&<div className="verify-trip-events"><b>Recorded checkpoints</b>{trip.verifications.map((event,index)=><span key={`${event.step}-${index}`}>Checkpoint {event.step}: {event.outcome} · {event.agent_name}</span>)}</div>}</div>;
 }
 function VerificationView() {
   const [code,setCode]=useState(""); const [match,setMatch]=useState<VerifiedTripCard|null|undefined>(undefined); const [busy,setBusy]=useState(false); const [error,setError]=useState("");
@@ -322,6 +322,11 @@ function SettingsView({userEmail,firstName:initialFirstName,lastName:initialLast
   const [profileError,setProfileError]=useState("");
   const [passwordMessage,setPasswordMessage]=useState("");
   const [passwordError,setPasswordError]=useState("");
+  const [requiredCheckpoints,setRequiredCheckpoints]=useState(3);
+  const [checkpointSettingsLoading,setCheckpointSettingsLoading]=useState(true);
+  const [checkpointSettingsSaving,setCheckpointSettingsSaving]=useState(false);
+  const [checkpointSettingsError,setCheckpointSettingsError]=useState("");
+  const [checkpointSettingsMessage,setCheckpointSettingsMessage]=useState("");
   const passwordRules=[{label:"At least 8 characters",valid:newPassword.length>=8},{label:"One capital letter",valid:/[A-Z]/.test(newPassword)},{label:"One special character",valid:/[^A-Za-z0-9]/.test(newPassword)},{label:"One number",valid:/\d/.test(newPassword)}];
 
   useEffect(()=>{
@@ -331,6 +336,16 @@ function SettingsView({userEmail,firstName:initialFirstName,lastName:initialLast
       if(!response.ok)throw new Error(payload.error||"Your admin profile could not be loaded.");
       setUsername(payload.username||"");setLocation(payload.location||"");
     }).catch(error=>{if(!(error instanceof DOMException&&error.name==="AbortError"))setProfileError(error instanceof Error?error.message:"Your admin profile could not be loaded.");});
+    return()=>controller.abort();
+  },[]);
+
+  useEffect(()=>{
+    const controller=new AbortController();
+    fetch("/api/admin/operations-settings",{cache:"no-store",signal:controller.signal}).then(async response=>{
+      const payload=await response.json() as {requiredCheckpoints?:number;error?:string};
+      if(!response.ok||!Number.isInteger(payload.requiredCheckpoints))throw new Error(payload.error||"Checkpoint settings could not be loaded.");
+      setRequiredCheckpoints(payload.requiredCheckpoints as number);setCheckpointSettingsError("");
+    }).catch(error=>{if(!(error instanceof DOMException&&error.name==="AbortError"))setCheckpointSettingsError(error instanceof Error?error.message:"Checkpoint settings could not be loaded.");}).finally(()=>{if(!controller.signal.aborted)setCheckpointSettingsLoading(false);});
     return()=>controller.abort();
   },[]);
 
@@ -372,8 +387,30 @@ function SettingsView({userEmail,firstName:initialFirstName,lastName:initialLast
     finally{setSavingPassword(false);}
   }
 
+  async function saveCheckpointSettings(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();if(checkpointSettingsSaving)return;setCheckpointSettingsSaving(true);setCheckpointSettingsMessage("");setCheckpointSettingsError("");
+    try{
+      const response=await fetch("/api/admin/operations-settings",{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({requiredCheckpoints})});
+      const payload=await response.json() as {requiredCheckpoints?:number;newlyCompleted?:number;error?:string};
+      if(!response.ok||!Number.isInteger(payload.requiredCheckpoints))throw new Error(payload.error||"Checkpoint settings could not be saved.");
+      setRequiredCheckpoints(payload.requiredCheckpoints as number);
+      const completed=Number(payload.newlyCompleted??0);
+      setCheckpointSettingsMessage(`Checkpoint requirement saved. ${completed?`${completed} in-progress card${completed===1?" was":"s were"} closed because it already met the new requirement.`:"Existing in-progress cards will follow this requirement."}`);
+    }catch(error){setCheckpointSettingsError(error instanceof Error?error.message:"Checkpoint settings could not be saved.");}
+    finally{setCheckpointSettingsSaving(false);}
+  }
+
   return <div className="settings-page">
     <section className="settings-overview panel"><div className="settings-overview-main"><div className="settings-overview-icon"><Settings2 size={22}/></div><div><span className="eyebrow">MAAF OPERATIONS</span><h2>Workspace settings</h2><p>Manage your administrator profile and sign-in security.</p></div></div><span className="settings-secure-badge"><ShieldCheck size={15}/> Secure admin workspace</span></section>
+
+    <section className="panel settings-section">
+      <div className="settings-section-heading"><div className="settings-icon settings-icon-amber"><ScanLine size={19}/></div><div><h2>Trip checkpoint requirement</h2><p>Choose how many different agents must verify each trip card before it closes.</p></div></div>
+      <form className="settings-form" onSubmit={saveCheckpointSettings}>
+        <div className="settings-form-grid"><label className="settings-field"><span>Required checkpoints</span><select value={requiredCheckpoints} onChange={(event)=>setRequiredCheckpoints(Number(event.target.value))} disabled={checkpointSettingsLoading||checkpointSettingsSaving}>{Array.from({length:10},(_,index)=>index+1).map((count)=><option key={count} value={count}>{count} checkpoint{count===1?"":"s"}</option>)}</select><small>Applies immediately to existing in-progress cards and new trip cards. Completed cards remain closed.</small></label></div>
+        {checkpointSettingsMessage&&<div className="settings-form-message" role="status"><CheckCircle2 size={17}/>{checkpointSettingsMessage}</div>}{checkpointSettingsError&&<div className="settings-form-error" role="alert">{checkpointSettingsError}</div>}
+        <div className="settings-form-actions"><span><ShieldCheck size={15}/> Each required checkpoint must be completed by a different agent.</span><button className="button button-primary" type="submit" disabled={checkpointSettingsLoading||checkpointSettingsSaving||Boolean(checkpointSettingsError)}>{checkpointSettingsSaving?<Clock3 className="spin" size={16}/>:<Check size={16}/>} {checkpointSettingsLoading?"Loading…":checkpointSettingsSaving?"Saving…":"Save checkpoint setting"}</button></div>
+      </form>
+    </section>
 
     <section className="panel settings-section">
       <div className="settings-section-heading"><div className="settings-icon"><UserRoundCheck size={19}/></div><div><h2>Administrator profile</h2><p>Update your account details, username, and location.</p></div></div>

@@ -129,8 +129,8 @@
 .settings-field{display:flex;flex-direction:column;gap:7px;min-width:0;color:#344e68;font-size:13px;font-weight:600}
 .settings-field>span{display:flex;flex-wrap:wrap;align-items:baseline;gap:5px}
 .settings-field>span i{color:#8292a4;font-size:11px;font-style:normal;font-weight:400}
-.settings-field input{width:100%;height:46px;padding:0 13px;border:1px solid #dce5ed;border-radius:8px;background:#fff;color:#193652;font-size:14px;font-weight:400}
-.settings-field input:focus{border-color:#d7a300;outline:3px solid rgba(247,184,33,.18)}
+.settings-field input,.settings-field select{width:100%;height:46px;padding:0 13px;border:1px solid #dce5ed;border-radius:8px;background:#fff;color:#193652;font-size:14px;font-weight:400}
+.settings-field input:focus,.settings-field select:focus{border-color:#d7a300;outline:3px solid rgba(247,184,33,.18)}
 .settings-field small{color:#77899b;font-size:11px;font-weight:400;line-height:1.55}
 .settings-photo-controls{display:flex;align-items:center;flex-wrap:wrap;gap:9px;margin:14px 0 3px;padding:13px;border:1px solid #e6edf3;border-radius:9px;background:#fafbfd}
 .settings-photo-input{display:none}
@@ -175,7 +175,7 @@
   .app-shell .settings-photo-controls>div:first-of-type{flex-basis:100%;min-width:0}
   .app-shell .settings-photo-controls .button{min-height:38px}
   .app-shell .settings-form-grid{gap:12px}
-  .app-shell .settings-field input{box-sizing:border-box;height:46px;font-size:16px}
+  .app-shell .settings-field input,.app-shell .settings-field select{box-sizing:border-box;height:46px;font-size:16px}
   .app-shell .settings-form-actions{align-items:stretch;flex-direction:column;gap:12px}
   .app-shell .settings-form-actions .button{width:100%;}
 }

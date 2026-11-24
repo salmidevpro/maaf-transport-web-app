@@ -17,6 +17,7 @@ export type CardTrip = {
   destination: string;
   status: "ready" | "in_transit" | "on_hold" | "completed";
   current_step: number;
+  checkpointCount?: number;
   items: CardTripItem[];
   verifications: CardTripVerification[];
 };
@@ -26,7 +27,14 @@ export function cardTripCode(batchId: number, token: string) {
 }
 
 export function parseCardTripCode(value: string) {
-  const normalized = value.trim().toUpperCase();
+  let input = value.trim();
+  // Printed production QRs contain a full /agent/card URL. Accept that URL as
+  // well as the bare card code so camera scans and pasted QR values behave alike.
+  try {
+    const url = new URL(input);
+    input = url.searchParams.get("code") || url.searchParams.get("card") || url.searchParams.get("id") || input;
+  } catch { /* A manually entered card ID is not a URL. */ }
+  const normalized = input.trim().toUpperCase();
   const tokenMatch = /^MAAF-BCH(\d{4,})-([A-HJ-NP-Z2-9]{8})$/.exec(normalized);
   if (tokenMatch) {
     const batchId = Number(tokenMatch[1]);

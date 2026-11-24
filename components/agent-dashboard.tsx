@@ -131,6 +131,7 @@ export function AgentDashboard({ name, email, initialView = "Overview", initialC
 function AgentVerificationWorkspace({ initialCode }: { initialCode: string }) {
   const [code, setCode] = useState(initialCode);
   const [activeCode, setActiveCode] = useState(initialCode);
+  const [lookupAttempt, setLookupAttempt] = useState(0);
   const [history, setHistory] = useState<AgentCheckpoint[]>([]);
   const [historyHasMore, setHistoryHasMore] = useState(false);
   const [historyLoading, setHistoryLoading] = useState(true);
@@ -138,6 +139,15 @@ function AgentVerificationWorkspace({ initialCode }: { initialCode: string }) {
   const [cameraOn, setCameraOn] = useState(false);
   const [cameraError, setCameraError] = useState("");
   const videoRef = useRef<HTMLVideoElement>(null);
+  const hasBatchPrefix = !code || /^MAAF-BCH/i.test(code);
+  const visibleCode = hasBatchPrefix ? code.replace(/^MAAF-BCH/i, "") : code;
+  function updateCardCode(value: string) {
+    if (hasBatchPrefix) {
+      setCode(`MAAF-BCH${value.replace(/^MAAF-BCH/i, "")}`);
+    } else {
+      setCode(value);
+    }
+  }
   async function loadHistory(append = false) {
     setHistoryLoading(true);
     try {
@@ -150,7 +160,7 @@ function AgentVerificationWorkspace({ initialCode }: { initialCode: string }) {
     finally { setHistoryLoading(false); }
   }
   useEffect(() => { void loadHistory(); }, []);
-  function submitCode(event: FormEvent<HTMLFormElement>) { event.preventDefault(); setActiveCode(code.trim()); }
+  function submitCode(event: FormEvent<HTMLFormElement>) { event.preventDefault(); setActiveCode(code.trim()); setLookupAttempt((attempt) => attempt + 1); }
   useEffect(() => {
     if (!cameraOn) return;
     let stopped = false; let controls: IScannerControls | undefined;
@@ -163,15 +173,22 @@ function AgentVerificationWorkspace({ initialCode }: { initialCode: string }) {
       return reader.decodeFromVideoDevice(undefined, video, (result, _error, scannerControls) => {
         if (stopped) { scannerControls.stop(); return; }
         controls = scannerControls;
-        if (result) { const value = result.getText(); setCode(value); setActiveCode(value); setCameraOn(false); setCameraError(""); scannerControls.stop(); }
+        if (result) {
+          let value = result.getText().trim();
+          try {
+            const url = new URL(value);
+            value = url.searchParams.get("code") || url.searchParams.get("card") || url.searchParams.get("id") || value;
+          } catch { /* Practice QRs and manually entered card IDs are plain text. */ }
+          setCode(value); setActiveCode(value); setLookupAttempt((attempt) => attempt + 1); setCameraOn(false); setCameraError(""); scannerControls.stop();
+        }
       }).then((scannerControls) => { if (stopped) scannerControls.stop(); else controls = scannerControls; });
     })
       .catch((error: unknown) => { if (stopped) return; setCameraError(error instanceof Error ? error.message : "The camera could not be opened. Enter the card ID instead."); setCameraOn(false); });
     return () => { stopped = true; controls?.stop(); };
   }, [cameraOn]);
   return <div className="agent-verify-view">
-    <section className="agent-trip-entry panel"><div><span className="agent-trip-entry-icon"><QrCode size={20}/></span><div><h2>Scan or enter a trip card</h2><p>Review the declared route and goods before recording a checkpoint.</p></div></div><div className="agent-trip-scan-actions"><button type="button" className="button button-secondary" onClick={() => { setCameraError(""); setCameraOn((current) => !current); }}><Camera size={16}/>{cameraOn ? "Stop scanner" : "Scan QR code"}</button>{cameraError && <small role="status">{cameraError}</small>}</div>{cameraOn && <div className="agent-camera-panel"><video ref={videoRef} playsInline muted aria-label="Trip card QR scanner"/><span>Point your camera at the trip card QR code.</span></div>}<form onSubmit={submitCode}><label htmlFor="agent-trip-code">MAAF ID or card QR value</label><div><input id="agent-trip-code" value={code} onChange={(event) => setCode(event.target.value)} placeholder="MAAF-BCH0001-XXXXXXXX" required/><button className="button button-primary"><ScanLine size={16}/> Open card</button></div></form></section>
-    {activeCode && <AgentCardTrip code={activeCode} onCheckpointRecorded={() => void loadHistory()}/>}
+    <section className="agent-trip-entry panel"><div><span className="agent-trip-entry-icon"><QrCode size={20}/></span><div><h2>Scan or enter a trip card</h2><p>Review the declared route and goods before recording a checkpoint.</p></div></div><div className="agent-trip-scan-actions"><button type="button" className="button button-secondary" onClick={() => { setCameraError(""); setCameraOn((current) => !current); }}><Camera size={16}/>{cameraOn ? "Stop scanner" : "Scan QR code"}</button>{cameraError && <small role="status">{cameraError}</small>}</div>{cameraOn && <div className="agent-camera-panel"><video ref={videoRef} playsInline muted aria-label="Trip card QR scanner"/><span>Point your camera at the trip card QR code.</span></div>}<form onSubmit={submitCode}><label htmlFor="agent-trip-code">MAAF ID or card QR value</label><div><div className="agent-trip-code-input">{hasBatchPrefix && <span aria-hidden="true">MAAF-BCH</span>}<input id="agent-trip-code" value={visibleCode} onChange={(event) => updateCardCode(event.target.value)} placeholder={hasBatchPrefix ? "0001-XXXXXXXX" : "MAAF-BCH0001-XXXXXXXX"} required autoComplete="off" spellCheck={false}/></div><button className="button button-primary"><ScanLine size={16}/> Open card</button></div></form></section>
+    {activeCode && <AgentCardTrip key={`${activeCode}-${lookupAttempt}`} code={activeCode} onCheckpointRecorded={() => void loadHistory()}/>}
     <section className="agent-check-history panel">
       <div className="agent-section-heading"><div><span className="agent-overview-card-icon"><History size={18}/></span><span><h2>Your verification history</h2><small>Cards and checkpoints you have verified or flagged</small></span></div><button type="button" className="agent-history-refresh" onClick={() => void loadHistory()} disabled={historyLoading} aria-label="Refresh verification history"><RefreshCw size={15} className={historyLoading ? "spin" : ""}/><span>Refresh</span></button></div>
       {historyError ? <div className="agent-form-feedback is-error" role="alert">{historyError}<button type="button" className="agent-history-retry" onClick={() => void loadHistory()}>Try again</button></div>

@@ -20,7 +20,7 @@ declare global {
 // Bump this when ensureTables gains migrations. This also makes Next.js
 // development hot reload rerun migrations when its global readiness promise
 // was created by an older version of this module.
-const databaseSchemaVersion = 20;
+const databaseSchemaVersion = 26;
 
 function required(name: string, fallback?: string) {
   const value = process.env[name] || fallback;
@@ -138,6 +138,22 @@ async function seedInitialRecords() {
   }
 }
 
+async function seedProductionCategoryColors() {
+  const pool = getPool();
+  await pool.query(
+    `INSERT IGNORE INTO transport_production_category_color_settings (category_id, card_color, text_color)
+     SELECT c.id, COALESCE(p.card_color, '#3475a3'), COALESCE(p.text_color, '#15314c')
+     FROM transport_production_categories c
+     LEFT JOIN transport_checkpoint_color_settings p ON p.destination = c.destination`,
+  );
+  await pool.query(
+    `INSERT IGNORE INTO transport_production_category_border_settings (category_id, border_color)
+     SELECT c.id, cc.card_color
+     FROM transport_production_categories c
+     JOIN transport_production_category_color_settings cc ON cc.category_id = c.id`,
+  );
+}
+
 export async function ensureDatabase() {
   if (!globalThis.maafDatabaseReady || globalThis.maafDatabaseSchemaVersion !== databaseSchemaVersion) {
     globalThis.maafDatabaseSchemaVersion = databaseSchemaVersion;
@@ -147,6 +163,7 @@ export async function ensureDatabase() {
       // optional column and use the legacy residence_state field as a fallback.
       globalThis.maafAgentOriginLgaColumnExists = await detectAgentOriginLgaColumn();
       await seedInitialRecords();
+      await seedProductionCategoryColors();
     })().catch((error) => {
       if (globalThis.maafDatabaseSchemaVersion === databaseSchemaVersion) {
         globalThis.maafDatabaseReady = undefined;

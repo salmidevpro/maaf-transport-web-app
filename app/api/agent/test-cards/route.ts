@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getAuthSession } from "@/lib/auth";
 import { ensureDatabase, getPool } from "@/lib/db";
 import { getTestSandbox, parseTestTripCode, saveTestSandbox } from "@/lib/test-batch-sandbox";
+import { getRequiredCheckpointCount, maxRequiredCheckpointCount } from "@/lib/checkpoint-settings";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -20,10 +21,11 @@ export async function GET(request: Request) {
   if (!parsed) return NextResponse.json({ error: "That is not a valid MAAF practice trip card." }, { status: 404 });
   try {
     await ensureDatabase();
+    const checkpointCount = await getRequiredCheckpointCount();
     const connection = await getPool().getConnection();
     try {
       await connection.beginTransaction();
-      const sandbox = await getTestSandbox(connection);
+      const sandbox = await getTestSandbox(connection, { lock: false });
       if (!sandbox) {
         await connection.commit();
         return NextResponse.json({ error: "This test card expired when its 10-minute practice session ended. The sandbox has been cleared." }, { status: 410 });
@@ -50,6 +52,7 @@ export async function GET(request: Request) {
         destination: group.destination,
         status: trip.status,
         current_step: trip.current_step,
+        checkpointCount,
         items: trip.goods.map((description) => ({ description })),
         verifications: trip.verifications.map(({ step, agent_name, outcome, notes, checked_at }) => ({ step, agent_name, outcome, notes, checked_at })),
         currentAgentVerifiedStep: trip.verifications.find((event) => event.agent_id === auth.session.userId && event.outcome === "verified")?.step ?? null,
@@ -72,7 +75,7 @@ export async function POST(request: Request) {
   const step = Number(body.step);
   const outcome = body.outcome;
   const notes = typeof body.notes === "string" ? body.notes.trim().slice(0, 500) : "";
-  if (!parsed || !Number.isInteger(step) || step < 1 || step > 3 || (outcome !== "verified" && outcome !== "flagged")) {
+  if (!parsed || !Number.isInteger(step) || step < 1 || step > maxRequiredCheckpointCount || (outcome !== "verified" && outcome !== "flagged")) {
     return NextResponse.json({ error: "Choose a valid practice checkpoint result." }, { status: 400 });
   }
   if (outcome === "flagged" && !notes) return NextResponse.json({ error: "Add a short note explaining the discrepancy." }, { status: 400 });
@@ -82,6 +85,8 @@ export async function POST(request: Request) {
     const connection = await getPool().getConnection();
     try {
       await connection.beginTransaction();
+      const checkpointCount = await getRequiredCheckpointCount(connection);
+      if (step > checkpointCount) { await connection.rollback(); return NextResponse.json({ error: `This practice trip requires ${checkpointCount} checkpoint${checkpointCount === 1 ? "" : "s"}.` }, { status: 409 }); }
       const sandbox = await getTestSandbox(connection);
       if (!sandbox) {
         await connection.commit();
@@ -97,7 +102,7 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: "This practice card is not assigned in the active test batch." }, { status: 404 });
       }
       const { trip } = found;
-      if (trip.status === "completed") { await connection.rollback(); return NextResponse.json({ error: "This practice trip completed all three checkpoints." }, { status: 409 }); }
+      if (trip.status === "completed") { await connection.rollback(); return NextResponse.json({ error: "This practice trip completed all required checkpoints." }, { status: 409 }); }
       if (trip.status === "on_hold") { await connection.rollback(); return NextResponse.json({ error: "This practice trip is on hold." }, { status: 409 }); }
       if (trip.current_step !== step) { await connection.rollback(); return NextResponse.json({ error: `Checkpoint ${trip.current_step} must be completed before checkpoint ${step}.` }, { status: 409 }); }
       if (outcome === "verified") {
@@ -117,7 +122,7 @@ export async function POST(request: Request) {
         read_by: [],
       });
       if (outcome === "flagged") trip.status = "on_hold";
-      else if (step === 3) { trip.status = "completed"; trip.current_step = 4; trip.completed_at = new Date().toISOString(); }
+      else if (step === checkpointCount) { trip.status = "completed"; trip.current_step = checkpointCount + 1; trip.completed_at = new Date().toISOString(); }
       else { trip.status = "in_transit"; trip.current_step = step + 1; }
       if (!(await saveTestSandbox(connection, sandbox))) {
         await connection.rollback();

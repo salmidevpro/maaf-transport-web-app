@@ -2,12 +2,12 @@
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import QRCode from "qrcode";
-import { BusFront, CarFront, Check, Clock3, LoaderCircle, Plus, RotateCcw, Trash2, Truck, X } from "lucide-react";
+import { BusFront, CarFront, Check, Clock3, LoaderCircle, Pencil, Plus, RotateCcw, Trash2, Truck, X } from "lucide-react";
 import { cardDestinations, cardVehicleClasses, cardsPerProductionBatch } from "@/lib/card-batches";
 
 type PracticeTrip = { id: number; serial: number; code: string; origin: string; goods: string[]; status: string };
 type PracticeCategory = { id: number; vehicleClass: string; destination: string; allocated: number; trips: PracticeTrip[] };
-type PracticeSandbox = { sessionToken: string; expiresAt: string; data: { categories: PracticeCategory[] } };
+type PracticeSandbox = { sessionToken: string; expiresAt: string; data: { batchName?: string; categories: PracticeCategory[] } };
 const vehicleIcons: Record<string, typeof BusFront> = { Cars: CarFront, Jeep: Truck, Bus: BusFront };
 
 async function readSandboxResponse(response: Response): Promise<PracticeSandbox> {
@@ -38,6 +38,8 @@ export function TestBatchSandbox() {
   const [secondsLeft, setSecondsLeft] = useState(0);
   const [expanded, setExpanded] = useState(true);
   const [showForm, setShowForm] = useState(false);
+  const [editingBatchName, setEditingBatchName] = useState(false);
+  const [batchNameDraft, setBatchNameDraft] = useState("");
   const [vehicleClass, setVehicleClass] = useState("Cars");
   const [customVehicleClass, setCustomVehicleClass] = useState("");
   const [destination, setDestination] = useState("Oyo");
@@ -110,6 +112,11 @@ export function TestBatchSandbox() {
     setShowForm(false);
   }
 
+  async function renameBatch(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (await updateSandbox("rename_batch", { batchName: batchNameDraft })) setEditingBatchName(false);
+  }
+
   async function assignPracticeTrip(event: FormEvent<HTMLFormElement>, category: PracticeCategory) {
     event.preventDefault();
     const draft = drafts[category.id] ?? { origin: "", goods: [""] };
@@ -129,9 +136,9 @@ export function TestBatchSandbox() {
   const selectedDestinationOptions = Array.from(new Set([...cardDestinations, ...categories.map((category) => category.destination)]));
 
   return <section className="transport-production-batch panel test-batch-panel" aria-labelledby="test-batch-title">
-    <div className="transport-production-heading test-batch-heading">
+      <div className="transport-production-heading test-batch-heading">
       <span className="transport-production-date-icon"><RotateCcw size={18}/></span>
-      <div><span className="eyebrow">PRACTICE AREA · ISOLATED</span><h2 id="test-batch-title">Test batch</h2><p>Temporary practice data · MAAF-TEST cards</p></div>
+      <div><span className="eyebrow">PRACTICE AREA · ISOLATED</span>{editingBatchName ? <form className="test-batch-name-form" onSubmit={(event) => void renameBatch(event)}><input aria-label="Test batch name" value={batchNameDraft} onChange={(event) => setBatchNameDraft(event.target.value)} maxLength={100} required autoFocus/><button className="button button-primary button-small" type="submit" disabled={loading}>Save</button><button className="button button-secondary button-small" type="button" onClick={() => setEditingBatchName(false)}>Cancel</button></form> : <h2 id="test-batch-title"><span className="test-batch-title-text">{sandbox?.data.batchName || "Test batch"}</span><button type="button" className="test-batch-rename" aria-label="Edit test batch name" title="Edit test batch name" disabled={!sandbox || loading} onClick={() => { setBatchNameDraft(sandbox?.data.batchName || "Test batch"); setEditingBatchName(true); }}><Pencil size={14}/></button></h2>}<p>Temporary practice data · MAAF-TEST cards</p></div>
       <div className="transport-production-totals"><b>{loading ? "—" : `${allocated.toLocaleString("en-NG")} / ${cardsPerProductionBatch.toLocaleString("en-NG")}`}</b><span>cards allocated</span><small>{assigned.toLocaleString("en-NG")} practice cards assigned</small></div>
       <button type="button" className={"transport-production-toggle" + (!expanded ? " is-collapsed" : "")} aria-label={(expanded ? "Collapse" : "Expand") + " test batch"} aria-expanded={expanded} onClick={() => setExpanded((value) => !value)}><span className="transport-production-toggle-mark" aria-hidden="true"><i/></span></button>
     </div>

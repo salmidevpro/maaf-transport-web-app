@@ -3,6 +3,7 @@ import { getAuthSession } from "@/lib/auth";
 import { ensureDatabase, getPool, queryRows } from "@/lib/db";
 import { parseCardTripCode, type CardTrip } from "@/lib/card-trips";
 import { cardsPerProductionBatch } from "@/lib/card-batches";
+import { getRequiredCheckpointCount, maxRequiredCheckpointCount } from "@/lib/checkpoint-settings";
 import { notifyAdminsOfAgentActivity } from "@/lib/portal-notifications";
 
 export const dynamic = "force-dynamic";
@@ -16,6 +17,7 @@ export async function GET(request: Request) {
   if (!parsed) return NextResponse.json({ error: "This QR code is not valid." }, { status: 404 });
   try {
     await ensureDatabase();
+    const checkpointCount = await getRequiredCheckpointCount();
     if (parsed.token && (parsed.batchId - 1) % cardsPerProductionBatch === 0) {
       const productionBatchId = Math.floor((parsed.batchId - 1) / cardsPerProductionBatch) + 1;
       const productionRows = await queryRows<TripRow>(
@@ -31,7 +33,7 @@ export async function GET(request: Request) {
             "SELECT e.step, u.display_name AS agent_name, e.outcome, e.notes, e.checked_at FROM transport_production_trip_events e JOIN users u ON u.id = e.user_id WHERE e.trip_id = ? ORDER BY e.checked_at, e.id", [id]),
           queryRows<{ step: number }>("SELECT step FROM transport_production_trip_events WHERE trip_id = ? AND user_id = ? AND outcome = 'verified' ORDER BY step LIMIT 1", [id, session.userId]),
         ]);
-        return NextResponse.json({ ...productionTrip, id: Number(productionTrip.id), code: parsed.code, items, verifications, currentAgentVerifiedStep: ownChecks[0]?.step ?? null }, { headers: { "Cache-Control": "private, no-store" } });
+        return NextResponse.json({ ...productionTrip, id: Number(productionTrip.id), code: parsed.code, items, verifications, checkpointCount, currentAgentVerifiedStep: ownChecks[0]?.step ?? null }, { headers: { "Cache-Control": "private, no-store" } });
       }
     }
     const tokenRows = parsed.token ? await queryRows<{ serial: number }>("SELECT serial FROM transport_card_trip_tokens WHERE batch_id = ? AND public_token = ? LIMIT 1", [parsed.batchId, parsed.token]) : [];
@@ -65,7 +67,7 @@ export async function GET(request: Request) {
         : queryRows<{ step: number }>("SELECT step FROM transport_card_verification_events WHERE trip_id = ? AND user_id = ? AND outcome = 'verified' ORDER BY step LIMIT 1", [dbId, session.userId]),
     ]);
     const items = isNew ? goods : legacyGoods.length ? legacyGoods : legacyItems;
-    return NextResponse.json({ ...trip, id: Number(trip.id), code: parsed.code, items, verifications: isNew ? verifications : legacyVerifications, currentAgentVerifiedStep: ownChecks[0]?.step ?? null }, { headers: { "Cache-Control": "private, no-store" } });
+    return NextResponse.json({ ...trip, id: Number(trip.id), code: parsed.code, items, verifications: isNew ? verifications : legacyVerifications, checkpointCount, currentAgentVerifiedStep: ownChecks[0]?.step ?? null }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     console.error("Failed to load agent card trip:", error);
     return NextResponse.json({ error: "Trip information could not be loaded." }, { status: 503 });
@@ -82,13 +84,15 @@ export async function POST(request: Request) {
   const step = Number(body.step);
   const outcome = body.outcome;
   const notes = typeof body.notes === "string" ? body.notes.trim().slice(0, 500) : "";
-  if (!parsed || !Number.isInteger(step) || step < 1 || step > 3 || (outcome !== "verified" && outcome !== "flagged")) return NextResponse.json({ error: "Choose a valid card checkpoint result." }, { status: 400 });
+  if (!parsed || !Number.isInteger(step) || step < 1 || step > maxRequiredCheckpointCount || (outcome !== "verified" && outcome !== "flagged")) return NextResponse.json({ error: "Choose a valid card checkpoint result." }, { status: 400 });
   if (outcome === "flagged" && !notes) return NextResponse.json({ error: "Add a short note explaining the discrepancy." }, { status: 400 });
   try {
     await ensureDatabase();
     const connection = await getPool().getConnection();
     try {
       await connection.beginTransaction();
+      const checkpointCount = await getRequiredCheckpointCount(connection);
+      if (step > checkpointCount) { await connection.rollback(); return NextResponse.json({ error: `This trip requires ${checkpointCount} checkpoint${checkpointCount === 1 ? "" : "s"}.` }, { status: 409 }); }
       if (parsed.token && (parsed.batchId - 1) % cardsPerProductionBatch === 0) {
         const productionBatchId = Math.floor((parsed.batchId - 1) / cardsPerProductionBatch) + 1;
         const production = await connection.query(
@@ -97,7 +101,7 @@ export async function POST(request: Request) {
         ) as Array<{ id: number; status: string; current_step: number }>;
         const productionTrip = production[0];
         if (productionTrip) {
-          if (productionTrip.status === "completed") { await connection.rollback(); return NextResponse.json({ error: "This trip has completed all three checkpoints. Its card cannot be reused." }, { status: 409 }); }
+          if (productionTrip.status === "completed") { await connection.rollback(); return NextResponse.json({ error: "This trip has completed all required checkpoints. Its card cannot be reused." }, { status: 409 }); }
           if (productionTrip.status === "on_hold") { await connection.rollback(); return NextResponse.json({ error: "This trip is on hold for admin review." }, { status: 409 }); }
           if (Number(productionTrip.current_step) !== step) { await connection.rollback(); return NextResponse.json({ error: "The previous checkpoint must be completed first." }, { status: 409 }); }
           if (outcome === "verified") {
@@ -106,14 +110,14 @@ export async function POST(request: Request) {
           }
           await connection.query("INSERT INTO transport_production_trip_events (trip_id, step, user_id, outcome, notes) VALUES (?, ?, ?, ?, ?)", [productionTrip.id, step, session.userId, outcome, notes]);
           if (outcome === "flagged") await connection.query("UPDATE transport_production_trip_assignments SET status = 'on_hold' WHERE id = ?", [productionTrip.id]);
-          else if (step === 3) await connection.query("UPDATE transport_production_trip_assignments SET status = 'completed', current_step = 4, completed_at = UTC_TIMESTAMP() WHERE id = ?", [productionTrip.id]);
+          else if (step === checkpointCount) await connection.query("UPDATE transport_production_trip_assignments SET status = 'completed', current_step = ?, completed_at = UTC_TIMESTAMP() WHERE id = ?", [checkpointCount + 1, productionTrip.id]);
           else await connection.query("UPDATE transport_production_trip_assignments SET status = 'in_transit', current_step = ? WHERE id = ?", [step + 1, productionTrip.id]);
           await connection.commit();
           try {
             const action = outcome === "flagged" ? "flagged" : "verified";
             await notifyAdminsOfAgentActivity(session.userId, `Checkpoint ${step} ${action}: ${parsed.code}`, `${session.name} ${action} checkpoint ${step} for ${parsed.code}.${notes ? ` Agent note: ${notes}` : ""}`);
           } catch (error) { console.error("Could not notify admins about an agent checkpoint:", error); }
-          return NextResponse.json({ success: true, status: outcome === "flagged" ? "on_hold" : step === 3 ? "completed" : "in_transit", currentStep: outcome === "verified" ? step + 1 : step }, { headers: { "Cache-Control": "private, no-store" } });
+          return NextResponse.json({ success: true, status: outcome === "flagged" ? "on_hold" : step === checkpointCount ? "completed" : "in_transit", currentStep: outcome === "verified" ? step + 1 : step }, { headers: { "Cache-Control": "private, no-store" } });
         }
       }
       const tokenRows = parsed.token ? await connection.query("SELECT serial FROM transport_card_trip_tokens WHERE batch_id = ? AND public_token = ? LIMIT 1 FOR UPDATE", [parsed.batchId, parsed.token]) as Array<{ serial: number }> : [];
@@ -129,7 +133,7 @@ export async function POST(request: Request) {
       }
       const trip = trips[0];
       if (!trip) { await connection.rollback(); return NextResponse.json({ error: "This card has not been assigned to a trip." }, { status: 404 }); }
-      if (trip.status === "completed") { await connection.rollback(); return NextResponse.json({ error: "This trip has completed all three checkpoints. Its card cannot be reused." }, { status: 409 }); }
+      if (trip.status === "completed") { await connection.rollback(); return NextResponse.json({ error: "This trip has completed all required checkpoints. Its card cannot be reused." }, { status: 409 }); }
       if (trip.status === "on_hold") { await connection.rollback(); return NextResponse.json({ error: "This trip is on hold for admin review." }, { status: 409 }); }
       if (Number(trip.current_step) !== step) { await connection.rollback(); return NextResponse.json({ error: `Checkpoint ${trip.current_step} must be completed before checkpoint ${step}.` }, { status: 409 }); }
       if (outcome === "verified") {
@@ -138,14 +142,14 @@ export async function POST(request: Request) {
       }
       await connection.query(`INSERT INTO ${eventTable} (trip_id, step, user_id, outcome, notes) VALUES (?, ?, ?, ?, ?)`, [trip.id, step, session.userId, outcome, notes]);
       if (outcome === "flagged") await connection.query(`UPDATE ${table} SET status = 'on_hold' WHERE id = ?`, [trip.id]);
-      else if (step === 3) await connection.query(`UPDATE ${table} SET status = 'completed', current_step = 4, completed_at = UTC_TIMESTAMP() WHERE id = ?`, [trip.id]);
+      else if (step === checkpointCount) await connection.query(`UPDATE ${table} SET status = 'completed', current_step = ?, completed_at = UTC_TIMESTAMP() WHERE id = ?`, [checkpointCount + 1, trip.id]);
       else await connection.query(`UPDATE ${table} SET status = 'in_transit', current_step = ? WHERE id = ?`, [step + 1, trip.id]);
       await connection.commit();
       try {
         const action = outcome === "flagged" ? "flagged" : "verified";
         await notifyAdminsOfAgentActivity(session.userId, `Checkpoint ${step} ${action}: ${parsed.code}`, `${session.name} ${action} checkpoint ${step} for ${parsed.code}.${notes ? ` Agent note: ${notes}` : ""}`);
       } catch (error) { console.error("Could not notify admins about an agent checkpoint:", error); }
-      return NextResponse.json({ success: true, status: outcome === "flagged" ? "on_hold" : step === 3 ? "completed" : "in_transit", currentStep: outcome === "verified" ? step + 1 : step }, { headers: { "Cache-Control": "private, no-store" } });
+      return NextResponse.json({ success: true, status: outcome === "flagged" ? "on_hold" : step === checkpointCount ? "completed" : "in_transit", currentStep: outcome === "verified" ? step + 1 : step }, { headers: { "Cache-Control": "private, no-store" } });
     } catch (error) { await connection.rollback(); throw error; }
     finally { connection.release(); }
   } catch (error) {

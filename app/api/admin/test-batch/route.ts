@@ -59,7 +59,14 @@ export async function POST(request: Request) {
       }
       const categories = sandbox.data.categories;
 
-      if (action === "add_category") {
+      if (action === "rename_batch") {
+        const batchName = cleanText(body.batchName, 100);
+        if (!batchName) {
+          await connection.rollback();
+          return NextResponse.json({ error: "Enter a name for the test batch." }, { status: 400 });
+        }
+        sandbox.data.batchName = batchName;
+      } else if (action === "add_category") {
         const vehicleClass = cleanText(body.vehicleClass, 60);
         const destination = cleanText(body.destination, 120);
         const allocated = Number(body.allocated);

@@ -3,6 +3,7 @@ import { getAuthSession } from "@/lib/auth";
 import { cardTripCode } from "@/lib/card-trips";
 import { ensureDatabase, queryRows } from "@/lib/db";
 import { cardsPerProductionBatch } from "@/lib/card-batches";
+import { getRequiredCheckpointCount } from "@/lib/checkpoint-settings";
 
 export const dynamic = "force-dynamic";
 type AllocationRow = { allocated: number | string; assigned: number | string };
@@ -20,6 +21,7 @@ export async function GET() {
   if (session.role !== "admin") return NextResponse.json({ error: "Admin access required." }, { status: 403 });
   try {
     await ensureDatabase();
+    const checkpointCount = await getRequiredCheckpointCount();
     const [allocations, tripStatuses, verification, recentTrips] = await Promise.all([
       queryRows<AllocationRow>(
         `SELECT COALESCE(SUM(c.allocated_quantity), 0) AS allocated,
@@ -73,6 +75,7 @@ export async function GET() {
       cards: { allocated: Number(allocations[0]?.allocated ?? 0), assigned: Number(allocations[0]?.assigned ?? 0) },
       trips: Object.fromEntries(tripStatuses.map(({ status, count }) => [status, Number(count)])),
       verification: { total: Number(verification[0]?.total ?? 0), verified: Number(verification[0]?.verified ?? 0), flagged: Number(verification[0]?.flagged ?? 0) },
+      checkpointCount,
       recentTrips: recentTrips.map(({ public_token, batch_id, category_id, ...trip }) => {
         const batchId = Number(batch_id); const serial = Number(trip.serial);
         return { ...trip, id: Number(trip.id), batch_id: batchId, category_id: category_id == null ? null : Number(category_id),

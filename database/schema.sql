@@ -9,6 +9,14 @@ CREATE TABLE IF NOT EXISTS users (
   updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE IF NOT EXISTS transport_app_settings (
+  setting_key VARCHAR(64) NOT NULL PRIMARY KEY,
+  setting_value VARCHAR(255) NOT NULL,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+INSERT IGNORE INTO transport_app_settings (setting_key, setting_value) VALUES ('required_checkpoint_count', '3');
+
 CREATE TABLE IF NOT EXISTS admin_profiles (
   user_id INT UNSIGNED NOT NULL PRIMARY KEY,
   first_name VARCHAR(60) NOT NULL DEFAULT '',
@@ -206,6 +214,38 @@ CREATE TABLE IF NOT EXISTS transport_production_batches (
   INDEX idx_transport_production_batch_date (batch_date, id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- Settings live in a companion table so existing batches/cards keep their IDs
+-- and production tables do not require ALTER privileges during deployment.
+CREATE TABLE IF NOT EXISTS transport_production_batch_settings (
+  production_batch_id INT UNSIGNED NOT NULL PRIMARY KEY,
+  batch_name VARCHAR(100) NOT NULL DEFAULT '',
+  accent_color CHAR(7) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '#3475a3',
+  card_size ENUM('standard','compact','large') NOT NULL DEFAULT 'standard',
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  CONSTRAINT fk_transport_production_batch_settings_batch FOREIGN KEY (production_batch_id) REFERENCES transport_production_batches(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS transport_checkpoint_color_settings (
+  destination VARCHAR(120) NOT NULL PRIMARY KEY,
+  card_color CHAR(7) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '#3475a3',
+  text_color CHAR(7) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '#15314c',
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+INSERT IGNORE INTO transport_checkpoint_color_settings (destination, card_color, text_color) VALUES
+  ('Oyo', '#bd7b32', '#15314c'),
+  ('Olorunda', '#3475a3', '#15314c'),
+  ('Target', '#31896e', '#15314c'),
+  ('Jimba', '#ae6840', '#15314c');
+
+CREATE TABLE IF NOT EXISTS transport_production_card_dimensions (
+  production_batch_id INT UNSIGNED NOT NULL PRIMARY KEY,
+  width_mm DECIMAL(5,2) NOT NULL,
+  height_mm DECIMAL(5,2) NOT NULL,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  CONSTRAINT fk_transport_production_card_dimensions_batch FOREIGN KEY (production_batch_id) REFERENCES transport_production_batches(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE IF NOT EXISTS transport_production_batch_seed_state (
   id TINYINT UNSIGNED NOT NULL PRIMARY KEY,
   seeded_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -225,6 +265,29 @@ CREATE TABLE IF NOT EXISTS transport_production_categories (
   INDEX idx_transport_production_category_batch (production_batch_id),
   CONSTRAINT fk_transport_production_category_batch FOREIGN KEY (production_batch_id) REFERENCES transport_production_batches(id) ON DELETE RESTRICT,
   CONSTRAINT fk_transport_production_category_legacy FOREIGN KEY (legacy_batch_id) REFERENCES transport_card_batches(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS transport_production_category_color_settings (
+  category_id INT UNSIGNED NOT NULL PRIMARY KEY,
+  card_color CHAR(7) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '#3475a3',
+  text_color CHAR(7) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '#15314c',
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  CONSTRAINT fk_transport_category_colors_category FOREIGN KEY (category_id) REFERENCES transport_production_categories(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS transport_production_category_border_settings (
+  category_id INT UNSIGNED NOT NULL PRIMARY KEY,
+  border_color CHAR(7) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '#3475a3',
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  CONSTRAINT fk_transport_category_border_category FOREIGN KEY (category_id) REFERENCES transport_production_categories(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS transport_production_category_images (
+  category_id INT UNSIGNED NOT NULL PRIMARY KEY,
+  image_data MEDIUMBLOB NOT NULL,
+  image_mime VARCHAR(32) NOT NULL,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  CONSTRAINT fk_transport_category_image_category FOREIGN KEY (category_id) REFERENCES transport_production_categories(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS transport_production_trip_assignments (

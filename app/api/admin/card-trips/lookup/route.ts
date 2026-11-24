@@ -4,6 +4,7 @@ import { ensureDatabase, getPool, queryRows } from "@/lib/db";
 import { cardTripCode, parseCardTripCode } from "@/lib/card-trips";
 import { cardsPerProductionBatch } from "@/lib/card-batches";
 import { getTestSandbox, parseTestTripCode } from "@/lib/test-batch-sandbox";
+import { getRequiredCheckpointCount } from "@/lib/checkpoint-settings";
 
 export const dynamic = "force-dynamic";
 
@@ -40,10 +41,11 @@ export async function POST(request: Request) {
   if (testCode) {
     try {
       await ensureDatabase();
+      const checkpointCount = await getRequiredCheckpointCount();
       const connection = await getPool().getConnection();
       try {
         await connection.beginTransaction();
-        const sandbox = await getTestSandbox(connection);
+        const sandbox = await getTestSandbox(connection, { lock: false });
         if (!sandbox) {
           await connection.commit();
           return NextResponse.json({ error: "This practice card expired after its 10-minute session and the sandbox was cleared." }, { status: 410 });
@@ -69,6 +71,7 @@ export async function POST(request: Request) {
           destination: category.destination,
           status: trip.status,
           current_step: trip.current_step,
+          checkpointCount,
           items: trip.goods.map((description) => ({ description })),
           verifications: trip.verifications.map(({ step, agent_name, outcome, notes, checked_at }) => ({ step, agent_name, outcome, notes, checked_at })),
         }, { headers: { "Cache-Control": "private, no-store" } });
@@ -84,6 +87,7 @@ export async function POST(request: Request) {
 
   try {
     await ensureDatabase();
+    const checkpointCount = await getRequiredCheckpointCount();
     if (parsed.token && (parsed.batchId - 1) % cardsPerProductionBatch === 0) {
       const productionBatchId = Math.floor((parsed.batchId - 1) / cardsPerProductionBatch) + 1;
       const productionRows = await queryRows<TripLookupRow>(
@@ -99,7 +103,7 @@ export async function POST(request: Request) {
             "SELECT e.step, u.display_name AS agent_name, e.outcome, e.notes, e.checked_at FROM transport_production_trip_events e JOIN users u ON u.id = e.user_id WHERE e.trip_id = ? ORDER BY e.step, e.checked_at", [id]),
         ]);
         return NextResponse.json({ ...productionTrip, id: Number(productionTrip.id), batch_id: parsed.batchId,
-          serial: Number(productionTrip.serial), current_step: Number(productionTrip.current_step), code: parsed.code, items: goods, verifications },
+          serial: Number(productionTrip.serial), current_step: Number(productionTrip.current_step), code: parsed.code, items: goods, verifications, checkpointCount },
         { headers: { "Cache-Control": "private, no-store" } });
       }
     }
@@ -149,6 +153,7 @@ export async function POST(request: Request) {
       code: trip.public_token ? cardTripCode(Number(trip.batch_id), trip.public_token) : parsed.code,
       items: isNew ? goods : legacyGoods.length ? legacyGoods : legacyItems,
       verifications: isNew ? verifications : legacyVerifications,
+      checkpointCount,
     }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     console.error("Failed to verify MAAF trip card:", error);

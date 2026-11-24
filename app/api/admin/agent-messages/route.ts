@@ -30,7 +30,7 @@ async function getPracticeNotifications(adminId: number) {
   const connection = await getPool().getConnection();
   try {
     await connection.beginTransaction();
-    const sandbox = await getTestSandbox(connection);
+    const sandbox = await getTestSandbox(connection, { lock: false });
     await connection.commit();
     return (sandbox?.data.notifications ?? []).map((item) => ({
       id: -item.id,

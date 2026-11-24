@@ -4,6 +4,8 @@ import {
   MapPin, QrCode, ScanLine, ShieldCheck, Ticket, TimerReset,
 } from "lucide-react";
 
+export const dynamic = "force-dynamic";
+
 const pillars = [
   { icon: Ticket, title: "Controlled card batches", text: "Create dated production batches and allocate cards by transport class and destination." },
   { icon: QrCode, title: "QR trip cards", text: "Give each issued card a unique MAAF code that agents can scan at a checkpoint." },
